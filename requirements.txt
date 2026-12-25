@@ -1,0 +1,10 @@
+PyQt6>=6.5.0
+requests>=2.31.0
+deep-translator>=1.11.4
+pykakasi>=2.3.0
+pyaudiowpatch>=0.2.12.6
+numpy>=1.26.0
+winsdk>=1.0.0b10; python_version < "3.13"
+winrt-runtime>=2.0.0; python_version >= "3.13"
+winrt-Windows.Media.Control>=2.0.0; python_version >= "3.13"
+winrt-Windows.Foundation>=2.0.0; python_version >= "3.13"
