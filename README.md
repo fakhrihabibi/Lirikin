@@ -209,6 +209,6 @@ Contributions, bug reports, and pull requests are welcome. Please run the `unitt
 
 ## License and Acknowledgments
 
-- Source code license: [LICENSE](LICENSE) (MIT).
-- Third-party libraries and binary distribution notices (including **PyQt6 GPLv3** and **PyKakasi GPLv3** obligations when distributing compiled binaries): see [THIRD_PARTY_NOTICES.txt](THIRD_PARTY_NOTICES.txt).
+- Combined application license: **GNU General Public License v3.0 (GPL-3.0)** ([LICENSE](LICENSE)). Original Lirikin source code also preserves its original MIT permission notice ([LICENSES/MIT-ORIGINAL.txt](LICENSES/MIT-ORIGINAL.txt)).
+- Third-party license texts and compliance details: [THIRD_PARTY_NOTICES.txt](THIRD_PARTY_NOTICES.txt), [LICENSES/](LICENSES/), and [docs/LICENSE_COMPLIANCE.md](docs/LICENSE_COMPLIANCE.md).
 - Lyrics data powered by [LRCLIB](https://lrclib.net/).

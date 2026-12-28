@@ -91,3 +91,8 @@ Saat **Offline Mode** diaktifkan:
 - **Windows 10 (22H2 / Build 19045)** sudah teruji; **Windows 11** merupakan target yang belum diuji langsung di perangkat Windows 11.
 - WASAPI loopback menangkap seluruh audio output default Windows, bukan hanya Spotify secara eksklusif.
 - Terjemahan online menggunakan endpoint Google Translate tidak resmi via `deep-translator` dan dapat terkena batas permintaan (*rate limit*).
+
+---
+
+## Lisensi
+Aplikasi gabungan Lirikin didistribusikan di bawah **GNU General Public License v3.0 (GPL-3.0)** ([LICENSE](../LICENSE)), dengan tetap mempertahankan pemberitahuan hak cipta MIT asli pada [LICENSES/MIT-ORIGINAL.txt](../LICENSES/MIT-ORIGINAL.txt). Detail kepatuhan lisensi pihak ketiga tersedia di [THIRD_PARTY_NOTICES.txt](../THIRD_PARTY_NOTICES.txt) dan [docs/LICENSE_COMPLIANCE.md](LICENSE_COMPLIANCE.md).

@@ -1,30 +1,42 @@
 LIRIKIN — THIRD-PARTY SOFTWARE NOTICES AND LICENSES
 
-Lirikin is a local-first Windows desktop lyrics widget.
-It bundles or depends on the following open-source libraries:
+Lirikin is distributed under the GNU General Public License v3.0 (GPL-3.0) for the
+combined application (see LICENSE and LICENSES/GPL-3.0.txt). Original Lirikin
+source code also preserves its original MIT permission notice in
+LICENSES/MIT-ORIGINAL.txt.
 
-1. PyQt6 / Qt6
-   - License: GNU General Public License v3 (GPLv3) / Commercial License (Riverbank Computing / The Qt Company)
-   - Public Distribution Obligation: Distributing compiled executables (Portable, Standalone, or Setup) that bundle PyQt6 under GPLv3 requires compliance with GPLv3 source-availability, license text inclusion, and offer-of-source terms (or obtaining a commercial PyQt6 license). This notice file alone does NOT satisfy full GPLv3 distribution obligations on its own.
+Full license texts are provided in the LICENSES/ directory.
 
-2. NumPy
-   - License: BSD 3-Clause License
+Bundled / Direct & Transitive Dependencies (Windows x64 Python 3.12):
 
-3. Requests (and urllib3, certifi, charset-normalizer, idna)
-   - License: Apache License 2.0 / MIT / MPL-2.0
+1. PyQt6 (6.12.2) — GPL-3.0-only (LICENSES/GPL-3.0.txt)
+2. PyQt6-Qt6 (6.12.1, Qt6 runtime DLLs & plugins) — LGPL-3.0 (LICENSES/LGPL-3.0.txt)
+3. PyQt6_sip (13.13.2) — BSD-2-Clause (LICENSES/PyQt6_sip-BSD-2-Clause.txt)
+4. pykakasi (2.3.0) — GPL-3.0-or-later (LICENSES/GPL-3.0.txt)
+5. PyInstaller (6.22.3) — GPLv2-or-later with Bootloader Exception (LICENSES/PyInstaller-COPYING.txt)
+6. NumPy (2.5.5, including OpenBLAS in numpy.libs) — BSD-3-Clause / 0BSD / MIT / Zlib (LICENSES/NumPy-BSD-3-Clause.txt)
+7. PyAudioWPatch (0.2.12.9, PortAudio WASAPI loopback) — Apache-2.0 (LICENSES/PyAudioWPatch-Apache-2.0.txt)
+8. requests (2.34.2) & packaging (26.4) — Apache-2.0 (LICENSES/Apache-2.0.txt)
+   - Required Apache-2.0 NOTICE (LICENSES/requests-NOTICE.txt):
+     "Requests — Copyright 2019 Kenneth Reitz"
+9. certifi (2026.11.20) — MPL-2.0 (LICENSES/MPL-2.0.txt)
+10. winsdk (1.0.0b10), deep-translator (1.11.4), beautifulsoup4 (4.15.0),
+    soupsieve (4.1.6), charset-normalizer (3.5.3), urllib3 (2.8.1),
+    jaconv (0.5.0), Deprecated (3.0.1), altgraph (0.17.5), pefile (2024.8.26) — MIT
+    (see LICENSES/winsdk-MIT.txt & LICENSES/MIT-ORIGINAL.txt)
+11. idna (3.22), pywin32-ctypes (0.2.3) — BSD-3-Clause
+12. wrapt (2.5.2) — BSD-2-Clause
+13. Python 3.12 Runtime & typing_extensions (4.16.0) — PSF-2.0 (LICENSES/PSF-2.0.txt)
+    (Python's bundled OpenSSL DLLs are licensed under Apache-2.0)
 
-4. PyKakasi (and jaconv, deprecated, wrapt)
-   - License: GNU General Public License v3 (GPLv3)
+Assets & Fonts:
+- assets/lirikin.ico & procedural pixel mascots (src/mascot.py): Original works
+  created for Lirikin (MIT / GPL-3.0).
+- Demo screenshots (assets/screenshots/demo-*.png): Original demonstration lyrics
+  and original procedural gradient artwork.
+- Fonts: Uses Windows system fonts at runtime (Segoe UI / Consolas); no font files
+  are redistributed inside the application packages.
 
-5. Deep Translator (and BeautifulSoup4, soupsieve)
-   - License: MIT License
-
-6. PyAudioWPatch
-   - License: MIT License (PortAudio / PyAudio WASAPI loopback fork)
-
-7. winsdk / winrt-*
-   - License: MIT License
-
-External Network Services (Optional / On-Demand):
-- lrclib.net: Synchronized lyrics lookup (skipped when Offline Mode is ON or cached).
-- Google Translate (via deep-translator): Optional line translation (skipped when Offline Mode is ON or translation is disabled).
+External Network Services (Disabled when Offline Mode is ON):
+- lrclib.net: Synchronized .lrc lyrics lookup.
+- Google Translate (via deep-translator): Optional line translation.

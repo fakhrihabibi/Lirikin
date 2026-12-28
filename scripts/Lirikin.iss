@@ -12,6 +12,7 @@ AppPublisher={#MyAppPublisher}
 DefaultDirName={localappdata}\Programs\{#MyAppName}
 DefaultGroupName={#MyAppName}
 PrivilegesRequired=lowest
+LicenseFile=..\LICENSE
 OutputDir=..\dist\release
 OutputBaseFilename=Lirikin-Setup-x64
 SetupIconFile=..\assets\lirikin.ico
