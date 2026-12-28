@@ -22,9 +22,10 @@ from PyQt6.QtGui import (
     QPen,
     QPixmap,
 )
-from PyQt6.QtWidgets import QSystemTrayIcon, QToolTip, QWidget
+from PyQt6.QtWidgets import QFileDialog, QSystemTrayIcon, QToolTip, QWidget
 
 from src.config import SHARED_APP_CONFIG, AppConfig
+from src.logger import get_logger
 from src.lyrics_engine import DisplayRow
 from src.mascot import MASCOT_OPTIONS, MascotController
 from src.ui.controls import (
@@ -52,6 +53,7 @@ from src.ui.controls import (
 from src.ui.glass_effects import (
     ROMAJI_TEXT,
     SPOTIFY_GREEN,
+    FrostedCardCache,
     apply_glass_blur,
     create_noise_pixmap,
     create_pixelated_cover,
@@ -59,6 +61,8 @@ from src.ui.glass_effects import (
     lerp_color,
     paint_frosted_card,
 )
+
+_LOG = get_logger("lirikin.widget")
 
 TEXT_SHADOW = QColor(0, 0, 0, 175)
 PROGRESS_TRACK = QColor(30, 34, 45, 190)
@@ -112,6 +116,10 @@ class LirikinWidget(QWidget):
     offset_adjusted = pyqtSignal(float)
     copy_lyric_requested = pyqtSignal()
     audio_reactive_toggled = pyqtSignal(bool)
+    offline_mode_toggled = pyqtSignal(bool)
+    import_lyrics_requested = pyqtSignal()
+    import_lyrics_file_selected = pyqtSignal(str)
+    clear_cache_requested = pyqtSignal()
 
     def __init__(self, config: Optional[AppConfig] = None) -> None:
         super().__init__()
@@ -128,23 +136,30 @@ class LirikinWidget(QWidget):
         self._mascot_ctrl = MascotController(saved_mascot)
         self._audio_reactive = bool(self._config.get("audio_reactive", True))
         self._show_pixel_cover = bool(self._config.get("show_pixel_cover", True))
+        self._offline_mode = bool(self._config.get("offline_mode", False))
         self._audio_available = False
         self._fft_bands: Tuple[float, float, float] = (0.0, 0.0, 0.0)
         self._line_progress = 0.0
         self._transition_progress = 1.0
         self._noise_pixmap = create_noise_pixmap(64)
+        self._card_cache = FrostedCardCache()
         self._pixel_cover: Optional[QPixmap] = None
         self._glow_1 = QColor(SPOTIFY_GREEN)
         self._glow_2 = QColor(ROMAJI_TEXT)
         self._target_glow_1 = QColor(SPOTIFY_GREEN)
         self._target_glow_2 = QColor(ROMAJI_TEXT)
 
-        self._manual_width: Optional[int] = None
-        self._mode_lines = 2
-        self._show_translation = True
-        self._show_controls = True
+        saved_mw = self._config.get("manual_width", None)
+        self._manual_width: Optional[int] = (
+            int(saved_mw) if isinstance(saved_mw, (int, float)) else None
+        )
+        saved_mode = self._config.get("mode_lines", 2)
+        self._mode_lines = 4 if saved_mode == 4 else 2
+        self._show_translation = bool(self._config.get("show_translation", True))
+        self._show_controls = bool(self._config.get("show_controls", True))
         self._is_hovered = False
         self._is_playing = False
+        self._has_marquee_overflow = False
         self._progress = 0.0
         self._duration_sec = 0.0
         self._scrubbing = False
@@ -153,14 +168,16 @@ class LirikinWidget(QWidget):
         self._marquee_tick = 0
         self._eq_frame = 0
         self._anim_tick = 0
-        self._target_lang = "id"
+        self._target_lang = str(self._config.get("target_lang", "id"))
         self._rows: List[DisplayRow] = [
             DisplayRow("Waiting for Spotify...", "active"),
             DisplayRow("", "dim"),
         ]
         self._row_heights: List[int] = [MAIN_ROW_H, MAIN_ROW_H]
         self._row_rects: List[QRect] = []
-        self._manually_moved = False
+        saved_x = self._config.get("pos_x", None)
+        saved_y = self._config.get("pos_y", None)
+        self._manually_moved = isinstance(saved_x, int) and isinstance(saved_y, int)
         self._click_through = False
         self._drag_offset: Optional[QPoint] = None
         self._resize_edge: Optional[str] = None
@@ -168,9 +185,9 @@ class LirikinWidget(QWidget):
         self._resize_start_geo = QRect()
 
         self._font = QFont("Consolas", 10, QFont.Weight.Bold)
-        self._font.setStyleStrategy(QFont.StyleStrategy.NoAntialias)
+        self._font.setStyleStrategy(QFont.StyleStrategy.PreferAntialias)
         self._trans_font = QFont("Consolas", 9, QFont.Weight.Normal)
-        self._trans_font.setStyleStrategy(QFont.StyleStrategy.NoAntialias)
+        self._trans_font.setStyleStrategy(QFont.StyleStrategy.PreferAntialias)
         self._metrics = QFontMetrics(self._font)
         self._trans_metrics = QFontMetrics(self._trans_font)
         self._apply_preset_fonts()
@@ -214,6 +231,7 @@ class LirikinWidget(QWidget):
 
         self._hotkey_listener = GlobalHotkeyListener(self)
         self._hotkey_listener.triggered.connect(self._on_global_hotkey)
+        self._hotkey_listener.registration_failed.connect(self._on_hotkey_reg_failed)
         self._hotkey_listener.start()
 
         self._transition_anim = QPropertyAnimation(self, b"transitionProgress", self)
@@ -227,6 +245,9 @@ class LirikinWidget(QWidget):
         self._tray.show()
 
         self._recalculate_geometry()
+        if self._manually_moved and isinstance(saved_x, int) and isinstance(saved_y, int):
+            self.move(saved_x, saved_y)
+            self._clamp_to_screen()
         self._update_controls_visibility()
 
     def _apply_preset_fonts(self) -> None:
@@ -275,6 +296,14 @@ class LirikinWidget(QWidget):
     @property
     def click_through(self) -> bool:
         return self._click_through
+
+    @property
+    def offline_mode(self) -> bool:
+        return self._offline_mode
+
+    @property
+    def rows(self) -> List[DisplayRow]:
+        return list(self._rows)
 
     @pyqtProperty(float)
     def transitionProgress(self) -> float:
@@ -340,7 +369,11 @@ class LirikinWidget(QWidget):
         elif self._is_playing and self._audio_reactive and self._audio_available:
             needs_repaint = True
 
-        if self._size_preset != "auto" or self._manual_width is not None:
+        if (
+            self._is_playing
+            and self._has_marquee_overflow
+            and (self._size_preset != "auto" or self._manual_width is not None)
+        ):
             self._marquee_tick += 1
             needs_repaint = True
 
@@ -422,6 +455,7 @@ class LirikinWidget(QWidget):
 
     def switch_mode(self) -> None:
         self._mode_lines = 4 if self._mode_lines == 2 else 2
+        self._config.set("mode_lines", self._mode_lines)
         self._recalculate_geometry()
         self.mode_changed.emit(self._mode_lines)
         self.update()
@@ -432,6 +466,7 @@ class LirikinWidget(QWidget):
         self._size_preset = preset
         self._manual_width = None
         self._config.set("size_preset", preset)
+        self._config.set("manual_width", None)
         self._apply_preset_fonts()
         self._recalculate_geometry()
         self._refresh_tray_menu()
@@ -448,8 +483,59 @@ class LirikinWidget(QWidget):
 
     def toggle_translation(self) -> None:
         self._show_translation = not self._show_translation
+        self._config.set("show_translation", self._show_translation)
         self.translation_toggled.emit(self._show_translation)
         self._refresh_tray_menu()
+
+    def toggle_offline_mode(self) -> None:
+        self._offline_mode = not self._offline_mode
+        self._config.set("offline_mode", self._offline_mode)
+        self.offline_mode_toggled.emit(self._offline_mode)
+        self.show_toast("Offline Mode: ON" if self._offline_mode else "Offline Mode: OFF")
+        self._refresh_tray_menu()
+
+    def import_lyrics_dialog(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            "Import Local Lyrics",
+            "",
+            "Lyrics Files (*.lrc *.txt);;All Files (*)",
+        )
+        if path:
+            self.import_lyrics_file_selected.emit(path)
+
+    def export_settings_dialog(self) -> None:
+        path, _ = QFileDialog.getSaveFileName(
+            self, "Export Lirikin Settings", "lirikin-settings.json", "JSON Files (*.json)"
+        )
+        if path and self._config.export_to(path):
+            self.show_toast("Settings Exported!")
+
+    def import_settings_dialog(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Import Lirikin Settings", "", "JSON Files (*.json)"
+        )
+        if path and self._config.import_from(path):
+            self.show_toast("Settings Imported (Restart to apply all)", 1800)
+
+    def reset_appearance(self) -> None:
+        self._config.reset_appearance()
+        self._size_preset = "auto"
+        self._manual_width = None
+        self._mascot_ctrl.species = "cat"
+        self._audio_reactive = True
+        self._show_pixel_cover = True
+        self._mode_lines = 2
+        self._show_controls = True
+        self._manually_moved = False
+        self._apply_preset_fonts()
+        self._recalculate_geometry()
+        self._snap_to_bottom_right()
+        self.audio_reactive_toggled.emit(True)
+        self.mode_changed.emit(2)
+        self._refresh_tray_menu()
+        self.show_toast("Appearance Reset")
+        self.update()
 
     def toggle_audio_reactive(self) -> None:
         self._audio_reactive = not self._audio_reactive
@@ -492,6 +578,7 @@ class LirikinWidget(QWidget):
         if lang_code == self._target_lang:
             return
         self._target_lang = lang_code
+        self._config.set("target_lang", lang_code)
         self.target_lang_changed.emit(lang_code)
         self._refresh_tray_menu()
 
@@ -499,9 +586,12 @@ class LirikinWidget(QWidget):
         self._click_through = not self._click_through
         self._apply_win32_click_through(self._click_through)
         self.show_toast(
-            "Click-Through: ON" if self._click_through else "Click-Through: OFF"
+            "Click-Through: ON (Tray/Ctrl+Alt+T)"
+            if self._click_through
+            else "Click-Through: OFF"
         )
         self._refresh_tray_menu()
+        self.update()
 
     def toggle_startup(self) -> None:
         enabled = not is_startup_enabled()
@@ -511,7 +601,13 @@ class LirikinWidget(QWidget):
 
     def reset_position(self) -> None:
         self._manually_moved = False
+        self._config.set("pos_x", None)
+        self._config.set("pos_y", None)
         self._snap_to_bottom_right()
+
+    def _on_hotkey_reg_failed(self, failed_ids: list) -> None:
+        _LOG.warning("Global hotkey registration conflict for IDs: %s", failed_ids)
+        self.show_toast("Some hotkeys conflicted with another app", 2200)
 
     def _update_controls_visibility(self) -> None:
         visible = self._show_controls and self._is_hovered
@@ -589,6 +685,15 @@ class LirikinWidget(QWidget):
             40,
             width - (BORDER_PAD * 2) - (H_PADDING * 2) - INDICATOR_SPACE - cover_space,
         )
+        self._has_marquee_overflow = any(
+            r.text
+            and r.role in ("active", "romaji_active", "translation_active")
+            and (
+                self._trans_metrics if self._is_sub_role(r.role) else self._metrics
+            ).horizontalAdvance(r.text)
+            > text_w
+            for r in self._rows
+        )
         self._row_heights = self._compute_row_heights(text_w)
 
         header_h = self._header_height()
@@ -603,10 +708,18 @@ class LirikinWidget(QWidget):
         self._mascot_ctrl.clamp_x(self.width())
         self._layout_controls()
         if self.isVisible():
-            apply_glass_blur(int(self.winId()), header_h, self.width(), self.height())
+            apply_glass_blur(
+                int(self.winId()),
+                header_h,
+                self.width(),
+                self.height(),
+                self.devicePixelRatioF(),
+            )
 
         if not self._manually_moved:
             self._snap_to_bottom_right()
+        else:
+            self._clamp_to_screen()
 
     def _layout_controls(self) -> None:
         start_x = self.width() - CONTROLS_RIGHT_PAD - CONTROLS_WIDTH
@@ -615,8 +728,21 @@ class LirikinWidget(QWidget):
             btn.move(start_x + i * (BTN_SIZE + BTN_GAP), top_y)
         self._update_controls_visibility()
 
+    def _current_screen(self):
+        return self.screen() or QGuiApplication.screenAt(self.frameGeometry().center()) or QGuiApplication.primaryScreen()
+
+    def _clamp_to_screen(self) -> None:
+        screen = self._current_screen()
+        if screen is None:
+            return
+        avail: QRect = screen.availableGeometry()
+        nx = max(avail.left(), min(self.x(), avail.right() - self.width() + 1))
+        ny = max(avail.top(), min(self.y(), avail.bottom() - self.height() + 1))
+        if nx != self.x() or ny != self.y():
+            self.move(nx, ny)
+
     def _snap_to_bottom_right(self) -> None:
-        screen = QGuiApplication.primaryScreen()
+        screen = self._current_screen()
         if screen is None:
             return
         avail: QRect = screen.availableGeometry()
@@ -639,9 +765,20 @@ class LirikinWidget(QWidget):
 
     def showEvent(self, event) -> None:
         super().showEvent(event)
+        if not self._anim_timer.isActive():
+            self._anim_timer.start()
         apply_glass_blur(
-            int(self.winId()), self._header_height(), self.width(), self.height()
+            int(self.winId()),
+            self._header_height(),
+            self.width(),
+            self.height(),
+            self.devicePixelRatioF(),
         )
+
+    def hideEvent(self, event) -> None:
+        if self._anim_timer.isActive():
+            self._anim_timer.stop()
+        super().hideEvent(event)
 
     def closeEvent(self, event) -> None:
         self.unregister_hotkeys()
@@ -777,6 +914,11 @@ class LirikinWidget(QWidget):
                     ratio = progress_ratio_from_x(event.position().x(), self.width())
                     self.set_progress(ratio)
                     self.seek_absolute_requested.emit(ratio * self._duration_sec)
+            if self._drag_offset is not None and self._manually_moved:
+                self._config.set("pos_x", self.x())
+                self._config.set("pos_y", self.y())
+            if self._resize_edge is not None and self._manual_width is not None:
+                self._config.set("manual_width", self._manual_width)
             self._drag_offset = None
             self._resize_edge = None
             event.accept()
@@ -883,6 +1025,8 @@ class LirikinWidget(QWidget):
             self._glow_1,
             self._glow_2,
             self._noise_pixmap,
+            cache=self._card_cache,
+            dpr=self.devicePixelRatioF(),
         )
 
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, False)
@@ -1071,6 +1215,14 @@ class LirikinWidget(QWidget):
                 ACTIVE_TEXT,
                 self._toast_text,
                 Qt.AlignmentFlag.AlignCenter,
+            )
+
+        if self._click_through:
+            ct_rect = QRect(w - 26, header_h + 4, 20, 13)
+            painter.fillRect(ct_rect, QColor(15, 23, 42, 180))
+            painter.setFont(self._btn_font)
+            self._draw_text_with_shadow(
+                painter, ct_rect, ROMAJI_TEXT, "CT", Qt.AlignmentFlag.AlignCenter
             )
 
         painter.end()

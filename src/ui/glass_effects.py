@@ -34,15 +34,22 @@ class _DWM_BLURBEHIND(ctypes.Structure):
     ]
 
 
-def apply_glass_blur(hwnd: int, header_h: int, width: int, height: int) -> None:
+def apply_glass_blur(
+    hwnd: int, header_h: int, width: int, height: int, dpr: float = 1.0
+) -> None:
     try:
+        scale = max(1.0, float(dpr))
+        px_header = int(round(header_h * scale))
+        px_w = int(round(width * scale))
+        px_h = int(round(height * scale))
+        px_rad = int(round(GLASS_RADIUS * 2 * scale))
         rgn = ctypes.windll.gdi32.CreateRoundRectRgn(
             0,
-            header_h,
-            width + 1,
-            height + 1,
-            GLASS_RADIUS * 2,
-            GLASS_RADIUS * 2,
+            px_header,
+            px_w + 1,
+            px_h + 1,
+            px_rad,
+            px_rad,
         )
         bb = _DWM_BLURBEHIND(
             dwFlags=DWM_BB_ENABLE | DWM_BB_BLURREGION,
@@ -135,7 +142,45 @@ def create_pixelated_cover(img: QImage, size: int = 26) -> Optional[QPixmap]:
     return QPixmap.fromImage(blocky)
 
 
-def paint_frosted_card(
+class FrostedCardCache:
+    """Caches the static frosted glass card layer per size, glow colors, and DPI."""
+
+    def __init__(self) -> None:
+        self._key: Optional[Tuple[int, int, int, int, int, float]] = None
+        self._pixmap: Optional[QPixmap] = None
+
+    def invalidate(self) -> None:
+        self._key = None
+        self._pixmap = None
+
+    def get_or_render(
+        self,
+        width: int,
+        height: int,
+        header_h: int,
+        glow_1: QColor,
+        glow_2: QColor,
+        noise_pixmap: QPixmap,
+        dpr: float = 1.0,
+    ) -> QPixmap:
+        scale = max(1.0, round(float(dpr), 2))
+        key = (width, height, header_h, glow_1.rgb(), glow_2.rgb(), scale)
+        if self._key == key and self._pixmap is not None:
+            return self._pixmap
+
+        pix = QPixmap(int(round(width * scale)), int(round(height * scale)))
+        pix.setDevicePixelRatio(scale)
+        pix.fill(Qt.GlobalColor.transparent)
+        p = QPainter(pix)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        _render_frosted_card_uncached(p, width, height, header_h, glow_1, glow_2, noise_pixmap)
+        p.end()
+        self._key = key
+        self._pixmap = pix
+        return pix
+
+
+def _render_frosted_card_uncached(
     painter: QPainter,
     width: int,
     height: int,
@@ -180,3 +225,21 @@ def paint_frosted_card(
     painter.setPen(QPen(GLASS_SPECULAR, 1.0))
     painter.drawLine(GLASS_RADIUS, header_h + 1, width - GLASS_RADIUS, header_h + 1)
     painter.drawLine(1, header_h + GLASS_RADIUS, 1, height - GLASS_RADIUS)
+
+
+def paint_frosted_card(
+    painter: QPainter,
+    width: int,
+    height: int,
+    header_h: int,
+    glow_1: QColor,
+    glow_2: QColor,
+    noise_pixmap: QPixmap,
+    cache: Optional[FrostedCardCache] = None,
+    dpr: float = 1.0,
+) -> None:
+    if cache is not None:
+        pix = cache.get_or_render(width, height, header_h, glow_1, glow_2, noise_pixmap, dpr)
+        painter.drawPixmap(0, 0, pix)
+        return
+    _render_frosted_card_uncached(painter, width, height, header_h, glow_1, glow_2, noise_pixmap)

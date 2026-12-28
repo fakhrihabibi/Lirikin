@@ -1,8 +1,9 @@
 import random
+from functools import lru_cache
 from typing import Dict, List
 
-from PyQt6.QtCore import QRect
-from PyQt6.QtGui import QColor, QPainter
+from PyQt6.QtCore import QRect, Qt
+from PyQt6.QtGui import QColor, QPainter, QPixmap
 
 MASCOT_OPTIONS = [
     ("Cat", "cat"),
@@ -415,6 +416,31 @@ _HEART_ICON = [".R.R.", "RRRRR", "RRRRR", ".RRR.", "..R.."]
 _NOTE_ICON = ["..GG.", "..G.G", "..G..", "GGG..", "GGG.."]
 
 
+@lru_cache(maxsize=128)
+def _get_mascot_pixmap(
+    mascot: str,
+    state_key: str,
+    frame_slot: int,
+    facing: str,
+    scale: int,
+) -> QPixmap:
+    palette = _PALETTES[mascot]
+    grid = _FRAMES[mascot][state_key][frame_slot]
+    rows = len(grid)
+    cols = len(grid[0]) if grid else 12
+    pix = QPixmap(cols * scale, rows * scale)
+    pix.fill(Qt.GlobalColor.transparent)
+    p = QPainter(pix)
+    for row_i, row_str in enumerate(grid):
+        for col_i, ch in enumerate(row_str):
+            color = palette.get(ch)
+            if color is not None:
+                draw_col = (cols - 1 - col_i) if facing == "right" else col_i
+                p.fillRect(draw_col * scale, row_i * scale, scale, scale, color)
+    p.end()
+    return pix
+
+
 def draw_pixel_mascot(
     painter: QPainter,
     mascot: str,
@@ -428,24 +454,11 @@ def draw_pixel_mascot(
 ) -> None:
     if mascot not in _FRAMES or mascot not in _PALETTES:
         return
-    palette = _PALETTES[mascot]
     state_key = state if state in _FRAMES[mascot] else "idle"
     state_frames = _FRAMES[mascot][state_key]
-    grid = state_frames[frame_idx % len(state_frames)]
-    cols = len(grid[0]) if grid else 12
-
-    for row_i, row_str in enumerate(grid):
-        for col_i, ch in enumerate(row_str):
-            color = palette.get(ch)
-            if color is not None:
-                draw_col = (cols - 1 - col_i) if facing == "right" else col_i
-                painter.fillRect(
-                    x + draw_col * scale,
-                    y + row_i * scale,
-                    scale,
-                    scale,
-                    color,
-                )
+    frame_slot = frame_idx % len(state_frames)
+    pix = _get_mascot_pixmap(mascot, state_key, frame_slot, facing, scale)
+    painter.drawPixmap(x, y, pix)
 
     if state == "jump":
         icon_grid = _HEART_ICON if jump_icon == "heart" else _NOTE_ICON

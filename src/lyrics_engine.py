@@ -1,4 +1,5 @@
 import re
+import threading
 import time
 from dataclasses import dataclass
 from typing import Dict, List, Optional, Tuple
@@ -9,14 +10,28 @@ from deep_translator import GoogleTranslator
 from deep_translator.exceptions import TooManyRequests
 
 from src.config import SHARED_DISK_CACHE, DiskCache
+from src.logger import get_logger
 
+_LOG = get_logger("lirikin.lyrics")
 LRCLIB_GET_URL = "https://lrclib.net/api/get"
 LRCLIB_SEARCH_URL = "https://lrclib.net/api/search"
 _TIMESTAMP_RE = re.compile(r"\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\]")
+_OFFSET_TAG_RE = re.compile(r"^\[offset:\s*([+-]?\d+)\s*\]$", re.IGNORECASE)
 _METADATA_TAG_RE = re.compile(r"^\[[a-zA-Z]+:.*\]$")
 _JP_CHAR_RE = re.compile(r"[\u3040-\u309f\u30a0-\u30ff\u4e00-\u9faf]")
-_KAKASI = pykakasi.kakasi()
+_KAKASI_LOCK = threading.Lock()
+_KAKASI_INSTANCE = None
 _CHUNK_CHAR_LIMIT = 2000
+_MAX_MEM_CACHE = 128
+
+
+def _get_kakasi():
+    global _KAKASI_INSTANCE
+    if _KAKASI_INSTANCE is None:
+        with _KAKASI_LOCK:
+            if _KAKASI_INSTANCE is None:
+                _KAKASI_INSTANCE = pykakasi.kakasi()
+    return _KAKASI_INSTANCE
 
 
 @dataclass(frozen=True)
@@ -36,10 +51,20 @@ def parse_lrc(lrc_text: str) -> List[LyricLine]:
     if not lrc_text:
         return []
 
+    offset_sec = 0.0
     parsed: List[LyricLine] = []
     for raw_line in lrc_text.splitlines():
         line = raw_line.strip()
         if not line:
+            continue
+
+        offset_match = _OFFSET_TAG_RE.match(line)
+        if offset_match:
+            try:
+                # LRC spec: positive [offset:+ms] shifts lyrics earlier (subtract from timestamp).
+                offset_sec = int(offset_match.group(1)) / 1000.0
+            except ValueError:
+                pass
             continue
 
         matches = list(_TIMESTAMP_RE.finditer(line))
@@ -64,11 +89,19 @@ def parse_lrc(lrc_text: str) -> List[LyricLine]:
             else:
                 frac = int(frac_raw) / 1000.0
 
-            timestamp = minutes * 60.0 + seconds + frac
+            timestamp = max(0.0, minutes * 60.0 + seconds + frac - offset_sec)
             parsed.append(LyricLine(timestamp=timestamp, text=display_text))
 
     parsed.sort(key=lambda item: item.timestamp)
     return parsed
+
+
+def parse_plain_lyrics(text: str) -> List[LyricLine]:
+    """Parse unsynced plain text lyrics into LyricLine entries with 0.0s timestamps."""
+    if not text:
+        return []
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+    return [LyricLine(timestamp=0.0, text=ln) for ln in lines]
 
 
 def compute_line_progress(
@@ -220,13 +253,28 @@ def get_lyric_window(
 
 class LyricsClient:
     def __init__(
-        self, timeout: float = 6.0, disk_cache: Optional[DiskCache] = None
+        self,
+        timeout: float = 6.0,
+        disk_cache: Optional[DiskCache] = None,
+        offline_mode: bool = False,
     ) -> None:
         self._timeout = timeout
-        self._session = requests.Session()
-        self._session.headers.update({"User-Agent": "Lirikin/1.0"})
+        self._local = threading.local()
+        self._lock = threading.Lock()
         self._cache: Dict[Tuple[str, str], Optional[List[LyricLine]]] = {}
         self._disk = disk_cache if disk_cache is not None else SHARED_DISK_CACHE
+        self._offline_mode = offline_mode
+
+    def _get_session(self) -> requests.Session:
+        sess = getattr(self._local, "session", None)
+        if sess is None:
+            sess = requests.Session()
+            sess.headers.update({"User-Agent": "Lirikin/1.0"})
+            self._local.session = sess
+        return sess
+
+    def set_offline_mode(self, enabled: bool) -> None:
+        self._offline_mode = bool(enabled)
 
     @staticmethod
     def _cache_key(artist: str, title: str) -> Tuple[str, str]:
@@ -237,8 +285,18 @@ class LyricsClient:
         return f"{artist.strip().lower()}||{title.strip().lower()}"
 
     def clear_cache_for(self, artist: str, title: str) -> None:
-        self._cache.pop(self._cache_key(artist, title), None)
+        key = self._cache_key(artist, title)
+        with self._lock:
+            self._cache.pop(key, None)
         self._disk.delete_prefix("lyrics", self._disk_key(artist, title))
+
+    def _put_mem_cache(self, key: Tuple[str, str], value: Optional[List[LyricLine]]) -> None:
+        with self._lock:
+            if key in self._cache:
+                self._cache.pop(key)
+            self._cache[key] = value
+            while len(self._cache) > _MAX_MEM_CACHE:
+                self._cache.pop(next(iter(self._cache)), None)
 
     def get_lyrics(
         self,
@@ -249,15 +307,20 @@ class LyricsClient:
     ) -> Optional[List[LyricLine]]:
         key = self._cache_key(artist, title)
         dkey = self._disk_key(artist, title)
-        if not force_reload and key in self._cache:
-            return self._cache[key]
+        if not force_reload:
+            with self._lock:
+                if key in self._cache:
+                    return self._cache[key]
 
         if not force_reload:
             disk_hit = self._disk.get("lyrics", dkey)
             if isinstance(disk_hit, list) and disk_hit:
                 restored = [LyricLine(float(ts), str(txt)) for ts, txt in disk_hit]
-                self._cache[key] = restored
+                self._put_mem_cache(key, restored)
                 return restored
+
+        if self._offline_mode:
+            return None
 
         if not artist.strip() and not title.strip():
             return None
@@ -269,9 +332,10 @@ class LyricsClient:
         params_list.append(base_params)
 
         lines: Optional[List[LyricLine]] = None
+        session = self._get_session()
         for params in params_list:
             try:
-                resp = self._session.get(
+                resp = session.get(
                     LRCLIB_GET_URL, params=params, timeout=self._timeout
                 )
                 if resp.status_code == 404:
@@ -283,13 +347,15 @@ class LyricsClient:
                 if parsed:
                     lines = parsed
                     break
-            except requests.RequestException:
-                return self._cache.get(key)
+            except requests.RequestException as exc:
+                _LOG.warning("LRCLIB get failed: %s", exc)
+                with self._lock:
+                    return self._cache.get(key)
 
         if lines is None:
             lines = self._search_synced_fallback(artist, title, duration_sec)
 
-        self._cache[key] = lines
+        self._put_mem_cache(key, lines)
         if lines:
             self._disk.set(
                 "lyrics", dkey, [[line.timestamp, line.text] for line in lines]
@@ -303,12 +369,13 @@ class LyricsClient:
         if not query:
             return None
         try:
-            resp = self._session.get(
+            resp = self._get_session().get(
                 LRCLIB_SEARCH_URL, params={"q": query}, timeout=self._timeout
             )
             resp.raise_for_status()
             items = resp.json()
-        except requests.RequestException:
+        except requests.RequestException as exc:
+            _LOG.warning("LRCLIB search failed: %s", exc)
             return None
 
         if not isinstance(items, list):
@@ -360,7 +427,7 @@ def contains_japanese(text: str) -> bool:
 def to_romaji(text: str) -> Optional[str]:
     if not contains_japanese(text):
         return None
-    tokens = _KAKASI.convert(text)
+    tokens = _get_kakasi().convert(text)
     parts = [tok.get("hepburn", "").strip() for tok in tokens]
     romaji = " ".join(p for p in parts if p)
     return romaji or None
@@ -389,9 +456,16 @@ def convert_song_romaji(
 
 
 class LyricTranslator:
-    def __init__(self, disk_cache: Optional[DiskCache] = None) -> None:
+    def __init__(
+        self, disk_cache: Optional[DiskCache] = None, offline_mode: bool = False
+    ) -> None:
+        self._lock = threading.Lock()
         self._cache: Dict[Tuple[str, str, str], List[Optional[str]]] = {}
         self._disk = disk_cache if disk_cache is not None else SHARED_DISK_CACHE
+        self._offline_mode = offline_mode
+
+    def set_offline_mode(self, enabled: bool) -> None:
+        self._offline_mode = bool(enabled)
 
     @staticmethod
     def _cache_key(artist: str, title: str, target_lang: str) -> Tuple[str, str, str]:
@@ -404,23 +478,35 @@ class LyricTranslator:
     def clear_cache_for(self, artist: str, title: str) -> None:
         a = artist.strip().lower()
         t = title.strip().lower()
-        keys = [k for k in self._cache if k[0] == a and k[1] == t]
-        for k in keys:
-            self._cache.pop(k, None)
+        with self._lock:
+            keys = [k for k in self._cache if k[0] == a and k[1] == t]
+            for k in keys:
+                self._cache.pop(k, None)
         self._disk.delete_prefix("translations", f"{a}||{t}")
         self._disk.delete_prefix("romaji", f"{a}||{t}")
+
+    def _put_mem_cache(
+        self, key: Tuple[str, str, str], value: List[Optional[str]]
+    ) -> None:
+        with self._lock:
+            if key in self._cache:
+                self._cache.pop(key)
+            self._cache[key] = value
+            while len(self._cache) > _MAX_MEM_CACHE:
+                self._cache.pop(next(iter(self._cache)), None)
 
     def get_cached(
         self, artist: str, title: str, target_lang: str
     ) -> Optional[List[Optional[str]]]:
         key = self._cache_key(artist, title, target_lang)
-        if key in self._cache:
-            return self._cache[key]
+        with self._lock:
+            if key in self._cache:
+                return self._cache[key]
         disk_hit = self._disk.get(
             "translations", self._disk_key(artist, title, target_lang)
         )
         if isinstance(disk_hit, list):
-            self._cache[key] = disk_hit
+            self._put_mem_cache(key, disk_hit)
             return disk_hit
         return None
 
@@ -439,6 +525,9 @@ class LyricTranslator:
         if cached is not None:
             return cached
 
+        if self._offline_mode:
+            return [None] * len(lines)
+
         results: List[Optional[str]] = [None] * len(lines)
         translatable_indices: List[int] = []
         translatable_texts: List[str] = []
@@ -450,7 +539,7 @@ class LyricTranslator:
                 translatable_texts.append(txt)
 
         if not translatable_texts:
-            self._cache[key] = results
+            self._put_mem_cache(key, results)
             return results
 
         translator = GoogleTranslator(source="auto", target=target_lang)
@@ -458,7 +547,7 @@ class LyricTranslator:
 
         any_translated = False
         for idx, orig_text, trans_text in zip(
-            translatable_indices, translatable_texts, translated_flat
+            translatable_indices, translatable_texts, translated_flat, strict=False
         ):
             if trans_text:
                 any_translated = True
@@ -466,7 +555,7 @@ class LyricTranslator:
                     results[idx] = trans_text.strip()
 
         if any_translated:
-            self._cache[key] = results
+            self._put_mem_cache(key, results)
             self._disk.set(
                 "translations", self._disk_key(artist, title, target_lang), results
             )

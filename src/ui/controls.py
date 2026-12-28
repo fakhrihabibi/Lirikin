@@ -157,6 +157,7 @@ class GlobalHotkeyListener(QObject):
     """Native Win32 RegisterHotKey listener running on a dedicated message thread."""
 
     triggered = pyqtSignal(int)
+    registration_failed = pyqtSignal(list)
 
     def __init__(self, parent: Optional[QObject] = None) -> None:
         super().__init__(parent)
@@ -198,10 +199,15 @@ class GlobalHotkeyListener(QObject):
             (HOTKEY_OFFSET_DOWN, VK_DOWN),
         )
         ok_any = False
+        failed: List[int] = []
         for hk_id, vk in hotkeys:
             if user32.RegisterHotKey(None, hk_id, mods, vk):
                 ok_any = True
+            else:
+                failed.append(hk_id)
         self._registered = ok_any
+        if failed:
+            self.registration_failed.emit(failed)
 
         msg = wintypes.MSG()
         while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
@@ -396,6 +402,37 @@ def build_context_menu(widget, font: QFont) -> QMenu:
     act_reload = QAction("Reload Lyrics", menu)
     act_reload.triggered.connect(widget.reload_requested.emit)
     menu.addAction(act_reload)
+
+    act_import = QAction("Import Local Lyrics (.lrc/.txt)...", menu)
+    act_import.triggered.connect(widget.import_lyrics_dialog)
+    menu.addAction(act_import)
+
+    off_label = "Offline Mode: ON" if widget.offline_mode else "Offline Mode: OFF"
+    act_offline = QAction(off_label, menu)
+    act_offline.triggered.connect(widget.toggle_offline_mode)
+    menu.addAction(act_offline)
+
+    settings_menu = QMenu("Settings & Cache", menu)
+    settings_menu.setFont(font)
+    settings_menu.setStyleSheet(_MENU_STYLE)
+
+    act_export = QAction("Export Settings...", settings_menu)
+    act_export.triggered.connect(widget.export_settings_dialog)
+    settings_menu.addAction(act_export)
+
+    act_import_cfg = QAction("Import Settings...", settings_menu)
+    act_import_cfg.triggered.connect(widget.import_settings_dialog)
+    settings_menu.addAction(act_import_cfg)
+
+    act_reset_app = QAction("Reset Appearance", settings_menu)
+    act_reset_app.triggered.connect(widget.reset_appearance)
+    settings_menu.addAction(act_reset_app)
+
+    act_clear_cache = QAction("Clear Lyrics Cache", settings_menu)
+    act_clear_cache.triggered.connect(widget.clear_cache_requested.emit)
+    settings_menu.addAction(act_clear_cache)
+
+    menu.addMenu(settings_menu)
 
     menu.addSeparator()
 

@@ -5,15 +5,23 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Callable, Optional
 
+from src.logger import get_logger
+
+_LOG = get_logger("lirikin.media")
+
 try:
     from winsdk.windows.media.control import (
         GlobalSystemMediaTransportControlsSessionManager as SessionManager,
+    )
+    from winsdk.windows.media.control import (
         GlobalSystemMediaTransportControlsSessionPlaybackStatus as PlaybackStatus,
     )
     from winsdk.windows.storage.streams import DataReader
 except ImportError:
     from winrt.windows.media.control import (
         GlobalSystemMediaTransportControlsSessionManager as SessionManager,
+    )
+    from winrt.windows.media.control import (
         GlobalSystemMediaTransportControlsSessionPlaybackStatus as PlaybackStatus,
     )
     try:
@@ -37,6 +45,8 @@ class MediaSnapshot:
 async def _read_thumbnail_bytes(thumb_ref) -> Optional[bytes]:
     if thumb_ref is None or DataReader is None:
         return None
+    stream = None
+    reader = None
     try:
         stream = await thumb_ref.open_read_async()
         size = int(stream.size)
@@ -46,18 +56,29 @@ async def _read_thumbnail_bytes(thumb_ref) -> Optional[bytes]:
         await reader.load_async(size)
         buf = bytearray(size)
         reader.read_bytes(buf)
-        reader.close()
-        stream.close()
         return bytes(buf)
     except Exception:
         return None
+    finally:
+        if reader is not None:
+            try:
+                reader.close()
+            except Exception:
+                pass
+        if stream is not None:
+            try:
+                stream.close()
+            except Exception:
+                pass
 
 
 def _is_spotify_session(app_id: str) -> bool:
     return "spotify" in (app_id or "").lower()
 
 
-def _compute_position(timeline, is_playing: bool) -> tuple[float, float]:
+def _compute_position(
+    timeline, is_playing: bool, now_utc: Optional[datetime] = None
+) -> tuple[float, float]:
     pos_sec = timeline.position.total_seconds() if timeline.position else 0.0
     end_sec = timeline.end_time.total_seconds() if timeline.end_time else 0.0
 
@@ -66,9 +87,11 @@ def _compute_position(timeline, is_playing: bool) -> tuple[float, float]:
         if last_updated.year >= 2000:
             if last_updated.tzinfo is None:
                 last_updated = last_updated.replace(tzinfo=timezone.utc)
-            elapsed = (datetime.now(timezone.utc) - last_updated).total_seconds()
-            if 0.0 <= elapsed < 300.0:
-                pos_sec += elapsed
+            current_utc = now_utc if now_utc is not None else datetime.now(timezone.utc)
+            elapsed = (current_utc - last_updated).total_seconds()
+            if elapsed >= 0.0:
+                max_extrap = end_sec if end_sec > 0.0 else 1800.0
+                pos_sec += min(elapsed, max_extrap)
 
     pos_sec = max(0.0, pos_sec)
     if end_sec > 0.0:
@@ -83,8 +106,10 @@ class SpotifyMediaMonitor:
         self._on_update = on_update
         self._stop_event = threading.Event()
         self._thread: Optional[threading.Thread] = None
+        self._loop_lock = threading.Lock()
         self._loop: Optional[asyncio.AbstractEventLoop] = None
         self._dirty_event: Optional[asyncio.Event] = None
+        self._dirty_lock = threading.Lock()
         self._sessions_dirty = False
         self._manager = None
         self._sessions_token = None
@@ -102,11 +127,14 @@ class SpotifyMediaMonitor:
 
     def stop(self) -> None:
         self._stop_event.set()
-        if self._loop and not self._loop.is_closed():
-            if self._dirty_event is not None:
-                self._loop.call_soon_threadsafe(self._dirty_event.set)
+        with self._loop_lock:
+            if self._loop and not self._loop.is_closed() and self._dirty_event is not None:
+                try:
+                    self._loop.call_soon_threadsafe(self._dirty_event.set)
+                except RuntimeError:
+                    pass
         if self._thread and self._thread.is_alive():
-            self._thread.join(timeout=1.5)
+            self._thread.join(timeout=2.0)
 
     def previous_track(self) -> None:
         self._dispatch_control("previous")
@@ -158,20 +186,29 @@ class SpotifyMediaMonitor:
 
     def _signal_dirty(self, sessions_changed: bool = False) -> None:
         if sessions_changed:
-            self._sessions_dirty = True
-        if self._loop and not self._loop.is_closed() and self._dirty_event is not None:
-            self._loop.call_soon_threadsafe(self._dirty_event.set)
+            with self._dirty_lock:
+                self._sessions_dirty = True
+        with self._loop_lock:
+            if self._loop and not self._loop.is_closed() and self._dirty_event is not None:
+                try:
+                    self._loop.call_soon_threadsafe(self._dirty_event.set)
+                except RuntimeError:
+                    pass
 
     def _run_loop(self) -> None:
         loop = asyncio.new_event_loop()
-        self._loop = loop
+        with self._loop_lock:
+            self._loop = loop
         asyncio.set_event_loop(loop)
         try:
             loop.run_until_complete(self._listen_forever())
+        except Exception as exc:
+            _LOG.warning("GSMTC monitor loop exited with error: %s", exc)
         finally:
             self._detach_session_listeners()
             self._detach_manager_listener()
-            self._loop = None
+            with self._loop_lock:
+                self._loop = None
             loop.close()
 
     def _detach_manager_listener(self) -> None:
@@ -189,7 +226,7 @@ class SpotifyMediaMonitor:
                 self._active_session.remove_playback_info_changed,
                 self._active_session.remove_timeline_properties_changed,
             )
-            for remover, tok in zip(removers, self._session_tokens):
+            for remover, tok in zip(removers, self._session_tokens, strict=False):
                 try:
                     remover(tok)
                 except Exception:
@@ -237,8 +274,10 @@ class SpotifyMediaMonitor:
                 break
             self._dirty_event.clear()
 
-            if self._sessions_dirty:
+            with self._dirty_lock:
+                need_reattach = self._sessions_dirty
                 self._sessions_dirty = False
+            if need_reattach:
                 self._attach_session_listeners(self._find_spotify_session())
 
             snapshot = await self._read_spotify_snapshot()
@@ -265,6 +304,7 @@ class SpotifyMediaMonitor:
             props = await target.try_get_media_properties_async()
             playback = target.get_playback_info()
             timeline = target.get_timeline_properties()
+            captured_perf = time.perf_counter()
         except Exception:
             return MediaSnapshot("", "", False, 0.0, 0.0, False, time.perf_counter())
 
@@ -294,6 +334,6 @@ class SpotifyMediaMonitor:
             position_sec=pos_sec,
             duration_sec=end_sec,
             has_session=bool(title or artist),
-            captured_perf=time.perf_counter(),
+            captured_perf=captured_perf,
             thumbnail_bytes=self._last_thumb_bytes,
         )

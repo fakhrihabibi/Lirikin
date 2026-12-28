@@ -1,0 +1,30 @@
+LIRIKIN — THIRD-PARTY SOFTWARE NOTICES AND LICENSES
+
+Lirikin is a local-first Windows desktop lyrics widget.
+It bundles or depends on the following open-source libraries:
+
+1. PyQt6 / Qt6
+   - License: GNU General Public License v3 (GPLv3) / Commercial License (Riverbank Computing / The Qt Company)
+   - Public Distribution Obligation: Distributing compiled executables (Portable, Standalone, or Setup) that bundle PyQt6 under GPLv3 requires compliance with GPLv3 source-availability, license text inclusion, and offer-of-source terms (or obtaining a commercial PyQt6 license). This notice file alone does NOT satisfy full GPLv3 distribution obligations on its own.
+
+2. NumPy
+   - License: BSD 3-Clause License
+
+3. Requests (and urllib3, certifi, charset-normalizer, idna)
+   - License: Apache License 2.0 / MIT / MPL-2.0
+
+4. PyKakasi (and jaconv, deprecated, wrapt)
+   - License: GNU General Public License v3 (GPLv3)
+
+5. Deep Translator (and BeautifulSoup4, soupsieve)
+   - License: MIT License
+
+6. PyAudioWPatch
+   - License: MIT License (PortAudio / PyAudio WASAPI loopback fork)
+
+7. winsdk / winrt-*
+   - License: MIT License
+
+External Network Services (Optional / On-Demand):
+- lrclib.net: Synchronized lyrics lookup (skipped when Offline Mode is ON or cached).
+- Google Translate (via deep-translator): Optional line translation (skipped when Offline Mode is ON or translation is disabled).
